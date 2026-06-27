@@ -12,9 +12,11 @@
 #include "beacon.h"
 #include "clock.h"
 #include "config.h"
+#include "config_store.h"
 #include "controller.h"
 #include "gps.h"
 #include "power.h"
+#include "provisioning.h"
 #include "radio.h"
 #include "selftest.h"
 #include "timesync.h"
@@ -48,10 +50,43 @@ void IRAM_ATTR ppsIsr() {
   g_pps_pending = true;
 }
 
+// Dock provisioning over serial: accumulate a line, apply it to the live config,
+// and persist to NVS on `save`. Lets the same binary be configured per-boat at
+// the dock without a custom build. Non-blocking; safe to call every loop.
+void pollSerialProvisioning() {
+  static char line[96];
+  static size_t len = 0;
+  while (Serial.available() > 0) {
+    const char c = static_cast<char>(Serial.read());
+    if (c == '\n' || c == '\r') {
+      if (len == 0) {
+        continue;
+      }
+      line[len] = '\0';
+      char reply[128];
+      const srt::ProvisionResult r =
+          srt::applyProvisioningLine(line, srt::mutableConfig(), reply, sizeof(reply));
+      if (r == srt::ProvisionResult::Save) {
+        srt::config_store::save(srt::config());
+        Serial.println("saved to NVS");
+      } else {
+        Serial.println(reply);
+      }
+      len = 0;
+    } else if (len < sizeof(line) - 1) {
+      line[len++] = c;
+    }
+  }
+}
+
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
+
+  // Load this unit's identity/calibration from NVS so the same binary runs on
+  // every boat; compiled defaults stand in on first boot / blank NVS.
+  srt::config_store::load(srt::mutableConfig());
 
   watchdog.begin();
   power.begin();
@@ -73,6 +108,7 @@ void setup() {
 
 void loop() {
   watchdog.feed();
+  pollSerialProvisioning();
   gps.poll();
   power.update();
 

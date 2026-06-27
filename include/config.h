@@ -55,12 +55,25 @@ struct NodeConfig {
   uint32_t toa_ms = 57;    // nominal LoRa time-on-air (SF7/BW125/CR4-5)
   uint32_t guard_ms = 20;  // per-end guard band
   uint32_t sync_loss_timeout_ms = 3000;
+  // Beacons missed in a row before the frame epoch is distrusted (item 3). At
+  // the default ~2 s beacon cadence this is ~6 s of grace.
+  uint8_t beacon_miss_budget = 3;
+  // Battery divider scale in milli-units: battery_mv = adc_pin_mv * scale/1000.
+  // 2000 == a 2:1 divider. Field-calibrated via `set vbat_cal` (see power.h).
+  uint16_t battery_scale_milli = 2000;
   RadioConfig radio;
   PinConfig pins;
   FixQualityThresholds fix_thresholds;
 };
 
+// The current effective configuration. Backed by a single mutable instance that
+// the glue populates from NVS at boot (config_store::load); off-hardware it
+// keeps the compiled defaults, so the pure logic and tests see stable values.
 const NodeConfig &config();
+
+// Mutable accessor for the NVS store and the dock provisioning path only.
+// Application logic should read through config() and never mutate this.
+NodeConfig &mutableConfig();
 
 // Sanity-checks cross-cutting invariants that span otherwise-independent
 // fields (e.g. max_fix_age_ms vs the derived frame duration). Returns false if

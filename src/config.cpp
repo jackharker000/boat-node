@@ -4,10 +4,12 @@
 
 namespace srt {
 
-const NodeConfig &config() {
-  static const NodeConfig cfg{};
+NodeConfig &mutableConfig() {
+  static NodeConfig cfg{};
   return cfg;
 }
+
+const NodeConfig &config() { return mutableConfig(); }
 
 bool isConfigSane(const NodeConfig &cfg) {
   const TdmaSchedule schedule{cfg.slot_index, cfg.slot_count, cfg.toa_ms, cfg.guard_ms};
