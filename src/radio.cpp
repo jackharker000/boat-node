@@ -45,8 +45,11 @@ bool RadioDriver::transmit(const UplinkPacket &packet) {
 }
 
 bool RadioDriver::receiveBeaconWindow(uint32_t duration_ms, Beacon &out) {
+  // NOTE: this blocking single-shot receive() returns on the first packet or
+  // RadioLib's own timeout; bounding it to exactly duration_ms (e.g. via
+  // startReceive() + a DIO1 deadline) is a hardware-side refinement.
+  (void)duration_ms;
   uint8_t buf[kBeaconSize];
-  // RadioLib receive timeout is in microseconds.
   g_radio.setRxBoostedGainMode(true);
   const int state = g_radio.receive(buf, sizeof(buf));
   if (state != RADIOLIB_ERR_NONE) {

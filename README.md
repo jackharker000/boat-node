@@ -10,12 +10,29 @@ fix_valid && time_synced && within_my_slot
 
 If any part is false, the node stays silent.
 
+## Timing model
+
+Each boat owns one slot in a repeating TDMA frame. The slot is derived, never
+hardcoded:
+
+```text
+slot_duration = ToA + 2*guard = 57 + 2*20 = 97 ms
+frame         = 50 slots       = 4850 ms (~4.85 s)
+```
+
+The leading guard absorbs clock drift / propagation / Tx-Rx turnaround so a node
+never starts before its slot; the trailing guard keeps the packet clear of the
+next boat. See `docs/tdma-timing.md` for the single authoritative definition and
+`PACKET_FORMAT.md` for the wire format and radio parameters.
+
 ## Layout
 
 - `src/` - firmware modules and the Arduino entrypoint
 - `include/` - shared headers
 - `test/` - PlatformIO native tests for hardware-free logic
-- `docs/` - field wiring, setup, and power-budget notes
+- `docs/` - field wiring, setup, power-budget, and TDMA timing notes
+- `PACKET_FORMAT.md` - the cross-repo wire/CRC/sync-word contract
+- `CHANGES.md` - what changed in this pass and what still needs hardware
 
 ## Build
 
@@ -36,4 +53,8 @@ pio test -e native
 - u-blox GPS over UART
 - GPS PPS wired to an interrupt-capable GPIO
 - Battery divider wired to ADC
+
+## License
+
+Released under the MIT License. See [`LICENSE`](LICENSE).
 
