@@ -15,6 +15,7 @@
 #include "config_store.h"
 #include "controller.h"
 #include "gps.h"
+#include "ota.h"
 #include "power.h"
 #include "provisioning.h"
 #include "radio.h"
@@ -32,6 +33,11 @@ srt::TimeSync time_sync;
 srt::Watchdog watchdog;
 srt::MonotonicClock clock_src;
 srt::NodeController controller(srt::config());
+srt::OtaService ota;
+
+// Default dock OTA passphrase. Change per-fleet in production; pairs with Secure
+// Boot V2 + signed images at the bootloader for real image authenticity.
+constexpr char kOtaApPassword[] = "srt-dock-ota";
 
 // PPS interrupt hand-off: the ISR only stamps millis() and sets a flag; the
 // TimeSync update happens in the loop (ISR-safe path).
@@ -64,6 +70,15 @@ void pollSerialProvisioning() {
         continue;
       }
       line[len] = '\0';
+      // `ota` enters dock OTA mode (brings up the soft-AP + OTA listener).
+      if (strcmp(line, "ota") == 0) {
+        char ssid[24];
+        snprintf(ssid, sizeof(ssid), "srt-node-%u",
+                 static_cast<unsigned>(srt::config().node_id));
+        Serial.println(ota.begin(ssid, kOtaApPassword) ? "OTA mode on" : "OTA start failed");
+        len = 0;
+        continue;
+      }
       char reply[128];
       const srt::ProvisionResult r =
           srt::applyProvisioningLine(line, srt::mutableConfig(), reply, sizeof(reply));
@@ -104,12 +119,18 @@ void setup() {
     st |= srt::SELFTEST_RADIO_FAULT;
   }
   controller.setSelfTestFlags(st);
+
+  // Commit this image (cancel rollback) if it booted healthy; otherwise the
+  // bootloader rolls back to the previous good image on the next reset.
+  ota.confirmBootOrRollback((st == srt::SELFTEST_OK) && radio_ok);
+
   controller.beginAcquire();
 }
 
 void loop() {
   watchdog.feed();
   pollSerialProvisioning();
+  ota.loop();  // services OTA only while dock mode is active
   gps.poll();
   power.update();
 

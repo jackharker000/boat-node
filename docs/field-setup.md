@@ -36,6 +36,34 @@ armed race the **base beacon's slot map is authoritative** — a node transmits
 only on the slot the beacon assigns it, and stays silent if the beacon does not
 assign it one (see `PACKET_FORMAT.md`).
 
+## OTA firmware update (dock)
+
+Firmware images are updated over **Wi-Fi at the dock** (or USB) — never over
+LoRa. Config/slot changes go over the beacon (above), not OTA.
+
+1. Type `ota` on the serial console to enter dock OTA mode. The unit brings up a
+   soft-AP `srt-node-<node_id>` (password `kOtaApPassword`, change per fleet).
+2. Push the new image with `pio run -e esp32dev -t upload --upload-port <AP-IP>`
+   (or any ArduinoOTA client), authenticating with the AP password.
+3. The image is written to the **inactive** OTA slot (app0/app1 A/B layout). On
+   reboot it starts in a *pending* state; the firmware runs its power-on
+   self-test and `OtaService::confirmBootOrRollback()` commits the image only if
+   it booted healthy — otherwise the bootloader rolls back to the previous good
+   image on the next reset.
+4. **Image authenticity:** production builds must enable **Secure Boot V2** + a
+   signed app image at the bootloader, so an unsigned/tampered image is rejected
+   before it can run. The dock AP password gates *who* can push; secure boot
+   gates *what* will run. (Rollback also requires a bootloader built with
+   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`.)
+
+### Staged rollout
+
+Never flash the whole fleet at once. Update **2–3 boats**, run them through a
+full acquire → sync → transmit cycle (watch the serial diagnostics and confirm
+the base receives their slots), and only then roll the image out to the rest. If
+a staged unit fails to commit (rolls back, or self-test faults), stop and
+investigate before proceeding.
+
 ## Battery calibration
 
 `set vbat_cal <milli>` sets the divider scale: `battery_mv = adc_pin_mv *
