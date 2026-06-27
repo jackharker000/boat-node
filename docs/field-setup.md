@@ -36,6 +36,31 @@ armed race the **base beacon's slot map is authoritative** — a node transmits
 only on the slot the beacon assigns it, and stays silent if the beacon does not
 assign it one (see `PACKET_FORMAT.md`).
 
+## Status LED & diagnostics
+
+The status LED encodes the node state so a unit can be read at a glance:
+
+| Pattern                  | Meaning                                   |
+|--------------------------|-------------------------------------------|
+| Fast blink (100/100 ms)  | Self-test fault (overrides all states)    |
+| Even blink (500/500 ms)  | Booting / self-test                       |
+| Brief blip (100/1900 ms) | Acquiring GPS fix + PPS                    |
+| Quick blips (100/400 ms) | Have fix, waiting for a frame epoch (sync) |
+| Near-solid (1900/100 ms) | Synced, transmitting in its slot (run)    |
+| Off                      | Safe-shutdown (critical battery)          |
+
+For detail, type `diag` on the serial console (a status line is also printed
+every ~10 s):
+
+```text
+SRT v0.1.0-dev up=42s st=run fix=3D sats=9 hdop=1.2 age=120ms slot=7 \
+  rssi=-97dBm snr=8.5 bat=3850mV beacon=1500ms fault=0x00
+```
+
+Fields: firmware version, uptime, state, fix type / satellites / HDOP / fix age,
+assigned slot (`-` if unassigned), last RSSI/SNR, battery, time since the last
+valid beacon (`never` if none), and the self-test fault bitmask.
+
 ## OTA firmware update (dock)
 
 Firmware images are updated over **Wi-Fi at the dock** (or USB) — never over
