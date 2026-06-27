@@ -188,6 +188,20 @@ void test_run_drops_to_sync_on_lost_epoch() {
   TEST_ASSERT_FALSE(out.transmit);
 }
 
+void test_epoch_reanchor_returns_to_run() {
+  NodeController c(srt::config());
+  driveToRun(c);
+  // Epoch goes stale (beacon missed beyond budget) -> drop to Sync, TX off.
+  ControllerInput stale = syncedInput(/*utc=*/20, /*now=*/1000);
+  stale.epoch_valid = false;
+  const ControllerOutput dropped = c.tick(stale);
+  TEST_ASSERT_EQUAL(static_cast<int>(NodeState::SyncToFrame), static_cast<int>(dropped.state));
+  TEST_ASSERT_FALSE(dropped.transmit);
+  // A fresh valid beacon re-anchors the epoch -> back to Run.
+  const ControllerOutput rearmed = c.tick(syncedInput(/*utc=*/200, /*now=*/1100));
+  TEST_ASSERT_EQUAL(static_cast<int>(NodeState::Run), static_cast<int>(rearmed.state));
+}
+
 void test_selftest_fault_flag_on_uplink() {
   NodeController c(srt::config());
   c.setSelfTestFlags(srt::SELFTEST_CONFIG_FAULT);
@@ -263,6 +277,7 @@ int main() {
   RUN_TEST(test_out_of_range_slot_no_tx);
   RUN_TEST(test_run_drops_back_on_lost_pps);
   RUN_TEST(test_run_drops_to_sync_on_lost_epoch);
+  RUN_TEST(test_epoch_reanchor_returns_to_run);
   RUN_TEST(test_selftest_fault_flag_on_uplink);
   RUN_TEST(test_low_battery_flag_and_halved_rate);
   RUN_TEST(test_critical_battery_safe_shutdown);

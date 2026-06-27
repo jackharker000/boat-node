@@ -70,4 +70,20 @@ constexpr size_t beaconSize(uint8_t assign_count) {
 size_t encodeBeacon(const Beacon &beacon, uint8_t *buf, size_t cap);
 bool decodeBeacon(const uint8_t *buf, size_t len, Beacon &out);
 
+// Missed-beacon / epoch-trust policy.
+//
+// The frame epoch only stays trustworthy while beacons keep arriving. Given the
+// monotonic time of the last VALID beacon, the current time, the base's beacon
+// cadence, and how many consecutive misses to tolerate, returns whether the
+// epoch is still fresh enough to transmit on. The caller must separately gate on
+// "a beacon has ever been seen" — this never invents trust from nothing.
+//
+// Note: between beacons the slot clock is disciplined by the node's own GPS PPS
+// (sub-millisecond vs UTC), NOT free-running on the MCU crystal, so inter-beacon
+// drift is negligible against the guard band. This budget exists to stop
+// transmitting on a possibly-stale ARMING/epoch, not to bound clock drift.
+// See docs/tdma-timing.md.
+bool beaconEpochFresh(uint64_t last_beacon_ms, uint64_t now_ms,
+                      uint32_t beacon_interval_ms, uint8_t miss_budget);
+
 }  // namespace srt

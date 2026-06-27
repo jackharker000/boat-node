@@ -118,4 +118,18 @@ bool decodeBeacon(const uint8_t *buf, size_t len, Beacon &out) {
   return true;
 }
 
+bool beaconEpochFresh(uint64_t last_beacon_ms, uint64_t now_ms,
+                      uint32_t beacon_interval_ms, uint8_t miss_budget) {
+  if (beacon_interval_ms == 0) {
+    return false;  // no cadence defined -> cannot establish freshness
+  }
+  if (now_ms <= last_beacon_ms) {
+    return true;  // last beacon is "now" (or clock skew) -> fresh
+  }
+  const uint64_t age = now_ms - last_beacon_ms;
+  // Tolerate up to miss_budget consecutive missed beacons.
+  const uint64_t limit = static_cast<uint64_t>(beacon_interval_ms) * miss_budget;
+  return age <= limit;
+}
+
 }  // namespace srt

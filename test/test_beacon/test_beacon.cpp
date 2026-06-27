@@ -93,6 +93,17 @@ void test_beacon_rejects_wrong_length() {
   TEST_ASSERT_FALSE(srt::decodeBeacon(buf, n + 3, out));
 }
 
+// Missed-beacon / epoch-trust budget. interval 2000, budget 3 -> tolerate
+// up to 6000 ms since the last valid beacon.
+void test_beacon_epoch_freshness() {
+  TEST_ASSERT_TRUE(srt::beaconEpochFresh(1000, 1000, 2000, 3));   // just seen
+  TEST_ASSERT_TRUE(srt::beaconEpochFresh(1000, 4000, 2000, 3));   // age 3000 < limit
+  TEST_ASSERT_TRUE(srt::beaconEpochFresh(1000, 7000, 2000, 3));   // age 6000 == limit
+  TEST_ASSERT_FALSE(srt::beaconEpochFresh(1000, 7001, 2000, 3));  // age 6001 -> stale
+  TEST_ASSERT_FALSE(srt::beaconEpochFresh(1000, 1000, 0, 3));     // no cadence
+  TEST_ASSERT_TRUE(srt::beaconEpochFresh(5000, 4000, 2000, 3));   // clock skew -> fresh
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_beacon_round_trip_with_slot_map);
@@ -101,5 +112,6 @@ int main() {
   RUN_TEST(test_beacon_disarmed_flag);
   RUN_TEST(test_beacon_corruption_rejected);
   RUN_TEST(test_beacon_rejects_wrong_length);
+  RUN_TEST(test_beacon_epoch_freshness);
   return UNITY_END();
 }

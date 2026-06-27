@@ -44,6 +44,7 @@ constexpr uint32_t kBeaconWindowMs = 100;
 bool g_beacon_seen = false;
 srt::Beacon g_beacon{};
 uint64_t g_last_beacon_poll_ms = 0;
+uint64_t g_last_beacon_rx_ms = 0;  // monotonic time of the last VALID beacon
 
 void IRAM_ATTR ppsIsr() {
   g_pps_ms = millis();
@@ -138,6 +139,7 @@ void loop() {
     if (radio.receiveBeaconWindow(kBeaconWindowMs, b)) {
       g_beacon = b;
       g_beacon_seen = true;
+      g_last_beacon_rx_ms = now;
     }
   }
 
@@ -152,20 +154,24 @@ void loop() {
 
   // Frame epoch + slot come from the beacon, which is the runtime authority.
   // The node adopts ONLY the slot the beacon assigns it; absent from the map ->
-  // no slot -> silent. (Epoch staleness handling is added in the missed-beacon
-  // policy below / item 3.)
+  // no slot -> silent. The epoch is trusted only while beacons keep arriving
+  // (within the miss budget); a stale epoch -> epoch_valid false -> the
+  // controller drops to SyncToFrame (TX off) rather than free-run on a possibly
+  // outdated alignment. There is deliberately NO epoch-0 fallback: a node never
+  // transmits on a self-invented frame alignment.
+  const bool epoch_fresh =
+      g_beacon_seen && srt::beaconEpochFresh(g_last_beacon_rx_ms, now, kBeaconPollMs,
+                                             cfg.beacon_miss_budget);
   if (g_beacon_seen) {
     in.frame_epoch_ms = g_beacon.frame_epoch_ms;
-    in.epoch_valid = in.pps_synced && g_beacon.armed;
     in.slot_count = g_beacon.slot_count;
+    in.epoch_valid = in.pps_synced && g_beacon.armed && epoch_fresh;
     uint8_t my_slot = 0;
-    if (g_beacon.slotForNode(cfg.node_id, my_slot)) {
+    if (epoch_fresh && g_beacon.armed && g_beacon.slotForNode(cfg.node_id, my_slot)) {
       in.slot_assigned = true;
       in.slot_index = my_slot;
     }
   } else {
-    // No beacon yet: no trusted epoch and no slot -> stay silent (no TX on a
-    // self-invented frame alignment). See item 3 rationale.
     in.epoch_valid = false;
     in.slot_assigned = false;
   }

@@ -65,6 +65,37 @@ and transmits at the slot open. If it wakes too late to still complete by
 - `test_packet_fits_guarded_window`: a 57 ms packet started at `tx_open`
   completes by `tx_close`, with the trailing guard still free.
 
+## Missed-beacon policy and clock drift
+
+The beacon supplies two things: the **frame epoch** (phase reference shared by
+the fleet) and the **armed/slot** assignment. Once a node has the epoch, its slot
+timing is driven by its **own GPS PPS-disciplined UTC clock**, which tracks UTC
+to well under a millisecond. So between beacons the node does **not** free-run on
+the ESP32 crystal — inter-beacon drift is the PPS/GPS error (sub-ms), which is
+negligible against the 20 ms guard. Concretely, even a pessimistic ±40 ppm MCU
+crystal would drift only ±40 ppm × 2 s ≈ 80 µs per beacon interval, but PPS
+re-disciplines every second, so the relevant figure is the PPS error, not the
+crystal.
+
+The missed-beacon budget therefore exists to stop transmitting on a **stale
+arming/epoch** (the race may have been disarmed, or the epoch re-anchored), not
+to bound drift:
+
+- The node tracks the time since the last *valid* beacon
+  (`beaconEpochFresh`). After `beacon_miss_budget` consecutive misses (default
+  3 × ~2 s ≈ 6 s) it distrusts the epoch: `epoch_valid` goes false and the
+  controller drops to `SyncToFrame` with TX disabled until a fresh beacon
+  arrives.
+- Worst-case drift over the full budget (6 s): with PPS present, < 1 ms — well
+  inside the guard. If PPS itself is lost, `isSynced` fails first and the node
+  drops to `AcquireGps` immediately, so the budget never has to cover an
+  undisciplined clock. If you raise the budget far enough that an
+  undisciplined-clock scenario could exceed the guard, shrink it.
+- **No epoch-0 fallback.** A node that has never seen a beacon (or whose epoch
+  went stale) does not invent a UTC-aligned frame and transmit on it — that
+  phase differs from the armed beacon's epoch and a late joiner would collide.
+  No trusted epoch → no TX.
+
 ## Production note on airtime
 
 `toa_ms = 57` is the nominal SF7/BW125/CR4-5 airtime for a ~20-byte payload. The
