@@ -23,10 +23,11 @@ void PowerManager::begin() {
 }
 
 void PowerManager::update() {
-  // 12-bit ADC, 0..3.3 V at the pin, through a 2:1 divider on the cell.
+  // 12-bit ADC, 0..3.3 V at the pin. The divider ratio is field-calibrated via
+  // config().battery_scale_milli (milli-units): battery_mv = pin_mv * scale/1000.
   const int raw = analogRead(config().pins.battery_adc);
   const uint32_t pin_mv = (static_cast<uint32_t>(raw) * 3300u) / 4095u;
-  battery_mv_ = static_cast<uint16_t>(pin_mv * 2u);
+  battery_mv_ = static_cast<uint16_t>((pin_mv * config().battery_scale_milli) / 1000u);
 }
 
 void PowerManager::sleepUntil(uint64_t wake_at_ms, uint64_t now_ms) {

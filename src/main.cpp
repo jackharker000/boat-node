@@ -8,6 +8,7 @@
 #ifdef ARDUINO
 
 #include <Arduino.h>
+#include <esp_system.h>
 
 #include "beacon.h"
 #include "clock.h"
@@ -136,6 +137,15 @@ void pollSerialProvisioning() {
 
 void setup() {
   Serial.begin(115200);
+
+  // The ESP32 brown-out detector is left enabled at the bootloader default
+  // (CONFIG_ESP32_BROWNOUT_DET_LVL) — we never disable it — so a sagging supply
+  // forces a clean reset rather than a corrupt half-powered transmit. The
+  // low/critical-battery policy (PowerManager) reduces rate then safe-shuts-down
+  // before the rail droops that far. Surface a brown-out reset for diagnosis.
+  if (esp_reset_reason() == ESP_RST_BROWNOUT) {
+    Serial.println("WARN: recovered from brown-out reset");
+  }
 
   // Load this unit's identity/calibration from NVS so the same binary runs on
   // every boat; compiled defaults stand in on first boot / blank NVS.

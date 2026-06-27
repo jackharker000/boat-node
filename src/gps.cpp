@@ -32,6 +32,28 @@ namespace {
 TinyGPSPlus g_parser;
 HardwareSerial g_uart(1);  // UART1 for the GPS
 
+// Genuine 2D/3D from the GSA sentence, field 2 (1=no fix, 2=2D, 3=3D). Both
+// common talkers are watched: $GNGSA on multi-constellation receivers, $GPGSA
+// on GPS-only. (Requires GSA to be enabled on the module — u-blox default.)
+TinyGPSCustom g_gsa_gn(g_parser, "GNGSA", 2);
+TinyGPSCustom g_gsa_gp(g_parser, "GPGSA", 2);
+
+FixType parseGsaFixType() {
+  const char *v = g_gsa_gn.isValid()   ? g_gsa_gn.value()
+                  : g_gsa_gp.isValid() ? g_gsa_gp.value()
+                                       : nullptr;
+  if (v == nullptr || v[0] == '\0') {
+    return FixType::None;
+  }
+  if (v[0] == '3') {
+    return FixType::Fix3D;
+  }
+  if (v[0] == '2') {
+    return FixType::Fix2D;
+  }
+  return FixType::None;
+}
+
 // Days-from-civil (Howard Hinnant's algorithm) -> Unix seconds.
 uint32_t toUnixSeconds(int y, int m, int d, int hh, int mm, int ss) {
   y -= m <= 2;
@@ -66,11 +88,9 @@ void GpsDriver::poll() {
   f.satellites = static_cast<uint8_t>(g_parser.satellites.value());
   f.hdop = static_cast<float>(g_parser.hdop.hdop());
   f.age_ms = g_parser.location.age();
-  // TinyGPSPlus does not expose the GGA fix-quality field, so 2D/3D cannot be
-  // read directly. We treat a valid location with enough satellites as a 3D
-  // fix; isFixUsable() still gates on satellites/HDOP/age. Documented in
-  // CHANGES.md as a hardware-path limitation.
-  f.type = FixType::Fix3D;
+  // Genuine 2D/3D from the GSA sentence (no longer "enough sats == 3D").
+  // isFixUsable() requires Fix3D, so a 2D-only fix is correctly rejected.
+  f.type = parseGsaFixType();
 
   if (g_parser.date.isValid() && g_parser.time.isValid()) {
     f.unix_time = toUnixSeconds(g_parser.date.year(), g_parser.date.month(),

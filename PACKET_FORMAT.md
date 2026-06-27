@@ -58,6 +58,18 @@ bytes `0..25` (everything before the CRC).
 
 Full timestamp (milliseconds since Unix epoch) = `gps_time * 1000 + subsec_ms`.
 
+### Sequence wrap and gateway dedup
+
+`sequence` is a per-node `uint16` counter that wraps `65535 → 0`. The dedup key
+is `(node_id, sequence)`, so the gateway must treat the sequence as **cyclic**,
+not monotonic: after `65535` the next value is `0`, and that is a new packet, not
+a replay. Compare with wrap-aware arithmetic — e.g. treat `b` as newer than `a`
+when `(uint16_t)(b - a)` is small and non-zero (a forward window), rather than
+`b > a`. At ~1 uplink per 4.85 s frame the counter wraps about every ~3.7 days,
+so a receiver also keys on `gps_time` to disambiguate across a wrap after a long
+outage. Nothing in the firmware special-cases the boundary — the counter just
+wraps (covered by `test_sequence_wraps_at_u16_boundary`).
+
 ### Timestamp resolution rationale
 
 A plain 1 Hz `uint32` second count is too coarse for a ~2 Hz replay tracker —

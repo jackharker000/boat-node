@@ -69,6 +69,11 @@ class NodeController {
   NodeState state() const { return state_; }
   uint16_t sequence() const { return sequence_; }
 
+#ifndef ARDUINO
+  // Test seam: seed the sequence counter to exercise the u16 wrap boundary.
+  void setSequenceForTest(uint16_t s) { sequence_ = s; }
+#endif
+
   // Advance the state machine one tick and return the resulting decision.
   ControllerOutput tick(const ControllerInput &in);
 

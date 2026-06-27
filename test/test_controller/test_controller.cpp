@@ -263,9 +263,23 @@ void test_sequence_increments_per_transmit() {
   TEST_ASSERT_EQUAL_UINT16(1, b.packet.sequence);
 }
 
+void test_sequence_wraps_at_u16_boundary() {
+  NodeController c(srt::config());
+  c.setSequenceForTest(65535);
+  driveToRun(c);
+  // First TX uses 65535, then the counter wraps to 0 for the next.
+  const ControllerOutput a = c.tick(syncedInput(/*utc=*/20, /*now=*/1000));
+  const ControllerOutput b = c.tick(syncedInput(/*utc=*/4870, /*now=*/6000));
+  TEST_ASSERT_TRUE(a.transmit);
+  TEST_ASSERT_TRUE(b.transmit);
+  TEST_ASSERT_EQUAL_UINT16(65535, a.packet.sequence);
+  TEST_ASSERT_EQUAL_UINT16(0, b.packet.sequence);  // wrapped, not stuck/garbage
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_starts_in_acquire_no_tx);
+  RUN_TEST(test_sequence_wraps_at_u16_boundary);
   RUN_TEST(test_acquire_blocks_without_both_fix_and_pps);
   RUN_TEST(test_acquire_to_sync_then_run);
   RUN_TEST(test_sync_drops_back_on_lost_fix);

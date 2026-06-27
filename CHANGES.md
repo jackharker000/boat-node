@@ -1,7 +1,80 @@
 # CHANGES
 
-Summary of this rebuild pass on the `boat-node` firmware, and an honest account
+Summary of the rebuild passes on the `boat-node` firmware, and an honest account
 of what is real, what is compile-verified only, and what still needs hardware.
+
+---
+
+# Pass 2 — fleet-deployability gaps
+
+Closes the gaps that stopped the firmware being deployable across a real 50-boat
+fleet. `pio test -e native` is **58/58** green; `pio run -e esp32dev` links
+(Flash ~66% with Wi-Fi/OTA). Existing contracts preserved: the safety invariant
+stays enforced in one place (`runDecision`); the wire format stays the single
+source of truth in `PACKET_FORMAT.md`; the slot stays derived.
+
+### 1. Over-the-air slot assignment (critical)
+- Beacon **v2**: variable-length frame carrying an authoritative `node_id → slot`
+  table (≤64 entries) plus epoch/slot_count/armed. The node adopts the slot the
+  beacon assigns it and is **silent if absent** from the table — it never guesses
+  a slot. Out-of-range assignments are also rejected. `PACKET_FORMAT.md` documents
+  v2 as a base-firmware contract.
+
+### 2. NVS config + dock provisioning (critical)
+- The same binary runs on every boat: per-unit `node_id`/slot/region/freq/vbat
+  live in **NVS** (Arduino Preferences), loaded at boot. A **pure provisioning
+  parser** (`set/show/save`, validated) drives a dock serial console. Identity is
+  NVS; slot is the beacon's (item 1).
+
+### 3. Missed-beacon policy + epoch trust (high)
+- `beaconEpochFresh()` distrusts the epoch after `beacon_miss_budget` missed
+  beacons → controller drops to `SyncToFrame`, TX off. **Removed the epoch-0
+  fallback**: a node never transmits on a self-invented frame alignment. Drift
+  analysis (PPS disciplines the slot clock between beacons) in
+  `docs/tdma-timing.md`. Beacon RX moved off blocking `receive()` to a bounded
+  `startReceive()`+DIO1 window (compile-only).
+
+### 4. OTA firmware update (high)
+- Dock Wi-Fi OTA with **A/B partitions** (`default.csv`) and **rollback**:
+  `confirmBootOrRollback()` commits a pending image only if it boots healthy,
+  else the bootloader reverts. `otaAcceptImage()` is the unit-tested decision.
+  Images go over Wi-Fi/USB only, never LoRa. Authenticity relies on **Secure Boot
+  V2 + signed images** at the bootloader (documented).
+
+### 5. Diagnostics + status LED (medium)
+- Pure `formatDiagnostics()` status line (`diag` command + ~10 s heartbeat) and a
+  pure `ledPatternFor()/ledOn()` LED state machine driving distinct blink
+  patterns per state. Patterns documented in `docs/field-setup.md`.
+
+### 6. Robustness (medium)
+- **Sequence wrap:** unit-tested `65535 → 0`; gateway dedup over cyclic
+  `(node_id, sequence)` documented in `PACKET_FORMAT.md`.
+- **Brown-out:** detector left enabled (never disabled) for a clean reset; a
+  brown-out reset is surfaced on boot.
+- **Battery calibration:** `battery_scale_milli` (set via `vbat_cal`) replaces the
+  hardcoded 2:1 divider; calibration routine in `docs/field-setup.md`.
+- **Fix quality:** genuine 2D/3D parsed from the **GSA** sentence — the
+  "enough sats == 3D" carry-over is gone (a 2D-only fix is now rejected).
+
+### Pass-2 new tests (native)
+beacon slot-map round-trip + lookup + "absent → no TX", controller adopt/absent/
+out-of-range slot, epoch staleness + re-anchor, 7 provisioning parse/validate
+cases, OTA accept rule, LED/diagnostics formatting, and the sequence-wrap test.
+
+### Pass-2 still hardware-only (not verified in CI)
+- **Beacon RX window** (`startReceive()`+DIO1) and the **bounded-window timing** —
+  compiles, needs a radio to verify.
+- **OTA/rollback/Secure Boot** — bootloader/hardware-dependent; only the pure
+  decision and compilation are exercised. Rollback needs a bootloader built with
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`; image signing needs Secure Boot V2.
+- **GSA 2D/3D** parsing — depends on the module emitting GSA (u-blox default);
+  not exercisable in CI.
+- **Battery ADC scaling** and **brown-out threshold** — per-board calibration.
+- The **base firmware** must mirror the v2 beacon layout + sync word `0x12`.
+
+---
+
+# Pass 1 — initial rebuild
 
 ## What changed
 
