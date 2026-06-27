@@ -114,15 +114,24 @@ void loop() {
   in.fix_usable = gps.latestUsableFix(fix);
   in.fix = fix;
 
-  // Frame epoch: the beacon's race reference once seen (and gated on armed),
-  // otherwise UTC-aligned frames (epoch 0). Removing the old hardcoded 0:
-  // timing now flows GPS UTC + PPS -> epoch -> slot, re-anchored by the beacon.
+  // Frame epoch + slot come from the beacon, which is the runtime authority.
+  // The node adopts ONLY the slot the beacon assigns it; absent from the map ->
+  // no slot -> silent. (Epoch staleness handling is added in the missed-beacon
+  // policy below / item 3.)
   if (g_beacon_seen) {
     in.frame_epoch_ms = g_beacon.frame_epoch_ms;
     in.epoch_valid = in.pps_synced && g_beacon.armed;
+    in.slot_count = g_beacon.slot_count;
+    uint8_t my_slot = 0;
+    if (g_beacon.slotForNode(cfg.node_id, my_slot)) {
+      in.slot_assigned = true;
+      in.slot_index = my_slot;
+    }
   } else {
-    in.frame_epoch_ms = 0;
-    in.epoch_valid = in.pps_synced;
+    // No beacon yet: no trusted epoch and no slot -> stay silent (no TX on a
+    // self-invented frame alignment). See item 3 rationale.
+    in.epoch_valid = false;
+    in.slot_assigned = false;
   }
 
   in.battery_mv = power.batteryMillivolts();

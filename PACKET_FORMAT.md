@@ -77,7 +77,53 @@ PPS-disciplined clock (`TimeSync::gpsEpochMs() % 1000`).
 | 1   | `PACKET_FLAG_LOW_BATTERY`     | Battery below the low threshold      |
 | 2   | `PACKET_FLAG_SELFTEST_FAULT`  | Power-on self-test reported a fault  |
 
+## Downlink beacon (version 2)
+
+The base station periodically transmits a beacon (same radio parameters and
+sync word as the uplink). It is the **runtime authority** for frame timing and
+slot assignment. **The base firmware MUST mirror this layout** — a mismatch is a
+silent failure. Little-endian, variable length = `14 + 3*assign_count` bytes:
+
+| Offset    | Field            | Type | Bytes        | Notes                                    |
+|----------:|------------------|------|-------------:|------------------------------------------|
+| 0         | `version`        | u8   | 1            | Beacon protocol version, currently `2`   |
+| 1         | `frame_epoch_ms` | u64  | 8            | Common UTC-ms reference for frame alignment |
+| 9         | `slot_count`     | u8   | 1            | Slots per frame                          |
+| 10        | `flags`          | u8   | 1            | bit0 = armed                             |
+| 11        | `assign_count`   | u8   | 1            | Number of slot-assignment entries (0..64) |
+| 12        | `assignments`    | —    | 3·N          | N entries: `node_id` u16 (LE) + `slot` u8 |
+| 12 + 3N   | `crc`            | u16  | 2            | CRC-16/CCITT-FALSE over bytes `0 .. 12+3N-1` |
+
+### Slot assignment (v2)
+
+`slot_index` is **not** a compile-time constant. The beacon's assignment table
+is authoritative:
+
+- A node finds its own `node_id` in the table and adopts the paired `slot`,
+  setting its TDMA `slot_index` at runtime.
+- A node **absent** from the table has **no assigned slot** and must **not
+  transmit** — it never guesses a slot. This is how the organiser prevents slot
+  collisions across the fleet: the table is the single source of slot truth.
+- The table is capped at 64 entries (`kBeaconMaxAssignments`) to bound beacon
+  airtime; a full 64-entry beacon is 206 bytes (~330 ms at SF7/BW125). For a
+  50-boat fleet the beacon is ~164 bytes (~270 ms). The base sends it
+  infrequently (default every ~2 s), so this is acceptable downlink airtime.
+
+Design choice (a) — an authoritative `node_id → slot` map — was chosen over (b)
+beacon-carried *reassignments only*, because it keeps slot truth in one place
+(the base) and makes "absent → silent" unambiguous. NVS provisioning (see
+`docs/field-setup.md`) supplies the node's **identity** (`node_id`); the beacon
+supplies its **slot**.
+
+### Beacon flag bits
+
+| Bit | Name                | Meaning                                  |
+|----:|---------------------|------------------------------------------|
+| 0   | `BEACON_FLAG_ARMED` | Race is armed; assigned nodes may transmit |
+
 ## CRC-16
+
+Both the uplink packet and the beacon use the same CRC.
 
 - Algorithm: **CRC-16/CCITT-FALSE**
 - Polynomial: `0x1021`
@@ -87,8 +133,10 @@ PPS-disciplined clock (`TimeSync::gpsEpochMs() % 1000`).
 - Final XOR: `0x0000`
 - Check value: `crc16Ccitt("123456789") == 0x29B1`
 
-The CRC is stored little-endian at offset 26. `decode()` rejects any frame whose
-length is not 28 bytes or whose recomputed CRC does not match.
+The CRC is the trailing 2 bytes, stored little-endian, over all preceding bytes.
+`decode()` rejects an uplink whose length is not 28 bytes or whose CRC mismatches;
+`decodeBeacon()` rejects a beacon whose length is not `14 + 3*assign_count`, whose
+`assign_count` exceeds 64, or whose CRC mismatches.
 
 ## Airtime note
 

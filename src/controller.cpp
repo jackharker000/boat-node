@@ -71,8 +71,25 @@ ControllerOutput NodeController::tick(const ControllerInput &in) {
 }
 
 void NodeController::runDecision(const ControllerInput &in, ControllerOutput &out) {
-  const SlotWindow window = slotWindowFor(in.frame_epoch_ms, in.utc_ms, schedule_);
-  const uint32_t frame_ms = frameDurationMs(schedule_);
+  // No slot assigned (absent from the beacon's slot map) -> no slot to be
+  // "within", so within_my_slot is false. Never guess a slot: stay silent.
+  if (!in.slot_assigned) {
+    return;
+  }
+
+  // Resolve this tick's schedule from the base ToA/guard plus the runtime slot
+  // assignment (slot_index, and slot_count if the beacon overrides it).
+  TdmaSchedule sched = schedule_;
+  sched.slot_index = in.slot_index;
+  if (in.slot_count != 0) {
+    sched.slot_count = in.slot_count;
+  }
+  if (!isScheduleValid(sched)) {
+    return;  // an out-of-range assignment is never transmitted on
+  }
+
+  const SlotWindow window = slotWindowFor(in.frame_epoch_ms, in.utc_ms, sched);
+  const uint32_t frame_ms = frameDurationMs(sched);
 
   // Sleep hint: wake just before this node's slot opens. The latest moment a
   // packet may still START this frame is tx_close - ToA (== tx_open for the

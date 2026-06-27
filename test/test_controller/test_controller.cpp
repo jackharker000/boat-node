@@ -27,7 +27,8 @@ static srt::GpsFix goodFix() {
 // A fully-synced input with a usable fix and an established epoch. Slot 0 of the
 // default config: tx_open=20, tx_close=77, ToA=57 (so the only valid start is
 // utc==20).  frame = 4850 ms.
-static ControllerInput syncedInput(uint64_t utc_ms, uint64_t now_ms) {
+static ControllerInput syncedInput(uint64_t utc_ms, uint64_t now_ms,
+                                   uint8_t slot_index = 0, bool slot_assigned = true) {
   ControllerInput in{};
   in.now_ms = now_ms;
   in.utc_ms = utc_ms;
@@ -36,6 +37,9 @@ static ControllerInput syncedInput(uint64_t utc_ms, uint64_t now_ms) {
   in.fix = goodFix();
   in.epoch_valid = true;
   in.frame_epoch_ms = 0;
+  in.slot_assigned = slot_assigned;
+  in.slot_index = slot_index;
+  in.slot_count = 50;
   in.battery_mv = 4000;
   in.low_battery = false;
   in.critical_battery = false;
@@ -125,6 +129,41 @@ void test_silent_outside_slot() {
   NodeController c(srt::config());
   driveToRun(c);
   const ControllerOutput out = c.tick(syncedInput(/*utc=*/200, /*now=*/1000));
+  TEST_ASSERT_FALSE(out.transmit);
+  TEST_ASSERT_FALSE(out.tx_enabled);
+}
+
+void test_no_slot_assignment_stays_silent() {
+  NodeController c(srt::config());
+  driveToRun(c);
+  // Synced, epoch valid, in slot-0 window, but NO slot assigned -> silent.
+  const ControllerOutput out =
+      c.tick(syncedInput(/*utc=*/20, /*now=*/1000, /*slot=*/0, /*assigned=*/false));
+  TEST_ASSERT_FALSE(out.transmit);
+  TEST_ASSERT_FALSE(out.tx_enabled);
+  TEST_ASSERT_EQUAL(static_cast<int>(NodeState::Run), static_cast<int>(out.state));
+}
+
+void test_adopts_assigned_slot() {
+  NodeController c(srt::config());
+  c.beginAcquire();
+  c.tick(syncedInput(200, 200, /*slot=*/3));  // Acquire -> Sync
+  c.tick(syncedInput(200, 200, /*slot=*/3));  // Sync -> Run
+
+  // Slot 3: slot_start = 3*97 = 291, tx_open = 311. Transmits there.
+  const ControllerOutput in_slot = c.tick(syncedInput(/*utc=*/311, /*now=*/1000, /*slot=*/3));
+  TEST_ASSERT_TRUE(in_slot.transmit);
+
+  // Slot 0's open (utc=20) is NOT slot 3's window -> silent.
+  const ControllerOutput wrong = c.tick(syncedInput(/*utc=*/20, /*now=*/1000, /*slot=*/3));
+  TEST_ASSERT_FALSE(wrong.transmit);
+}
+
+void test_out_of_range_slot_no_tx() {
+  NodeController c(srt::config());
+  driveToRun(c);
+  // slot_index 60 >= slot_count 50 -> invalid schedule -> never transmit.
+  const ControllerOutput out = c.tick(syncedInput(/*utc=*/20, /*now=*/1000, /*slot=*/60));
   TEST_ASSERT_FALSE(out.transmit);
   TEST_ASSERT_FALSE(out.tx_enabled);
 }
@@ -219,6 +258,9 @@ int main() {
   RUN_TEST(test_sync_blocks_without_epoch);
   RUN_TEST(test_transmits_inside_slot);
   RUN_TEST(test_silent_outside_slot);
+  RUN_TEST(test_no_slot_assignment_stays_silent);
+  RUN_TEST(test_adopts_assigned_slot);
+  RUN_TEST(test_out_of_range_slot_no_tx);
   RUN_TEST(test_run_drops_back_on_lost_pps);
   RUN_TEST(test_run_drops_to_sync_on_lost_epoch);
   RUN_TEST(test_selftest_fault_flag_on_uplink);

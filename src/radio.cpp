@@ -3,6 +3,7 @@
 #include "config.h"
 
 #ifdef ARDUINO
+#include <Arduino.h>
 #include <RadioLib.h>
 
 namespace srt {
@@ -10,6 +11,10 @@ namespace {
 // SX1262 over SPI: NSS, DIO1 (IRQ), RESET, BUSY.
 SX1262 g_radio = new Module(config().pins.radio_nss, config().pins.radio_dio1,
                             config().pins.radio_reset, config().pins.radio_busy);
+
+// Set by RadioLib's DIO1 action when a packet finishes arriving.
+volatile bool g_rx_done = false;
+void IRAM_ATTR onRxDone() { g_rx_done = true; }
 }  // namespace
 
 bool RadioDriver::begin() {
@@ -26,6 +31,8 @@ bool RadioDriver::begin() {
   // Explicit again for clarity: the sync word is a hard contract with the base
   // receiver (see PACKET_FORMAT.md).
   g_radio.setSyncWord(rc.sync_word);
+  // DIO1 raises g_rx_done when a beacon arrives (used by the RX window below).
+  g_radio.setPacketReceivedAction(onRxDone);
   return true;
 }
 
@@ -45,19 +52,42 @@ bool RadioDriver::transmit(const UplinkPacket &packet) {
 }
 
 bool RadioDriver::receiveBeaconWindow(uint32_t duration_ms, Beacon &out) {
-  // NOTE: this blocking single-shot receive() returns on the first packet or
-  // RadioLib's own timeout; bounding it to exactly duration_ms (e.g. via
-  // startReceive() + a DIO1 deadline) is a hardware-side refinement.
-  (void)duration_ms;
-  uint8_t buf[kBeaconSize];
+  // Bounded, interrupt-driven RX window: start continuous receive, then wait
+  // for the DIO1 RxDone flag up to duration_ms instead of blocking the slot
+  // loop on receive(). NOTE: the IRQ/timing behaviour needs on-hardware
+  // verification; it is exercised only in compilation here.
+  uint8_t buf[kBeaconMaxSize];
   g_radio.setRxBoostedGainMode(true);
-  const int state = g_radio.receive(buf, sizeof(buf));
+  g_rx_done = false;
+
+  int state = g_radio.startReceive();
   if (state != RADIOLIB_ERR_NONE) {
     return false;
   }
+
+  const uint32_t start = millis();
+  while (!g_rx_done && (millis() - start) < duration_ms) {
+    yield();
+  }
+  if (!g_rx_done) {
+    g_radio.standby();  // window closed with nothing received
+    return false;
+  }
+
+  size_t len = g_radio.getPacketLength();
+  if (len == 0 || len > sizeof(buf)) {
+    g_radio.standby();
+    return false;
+  }
+  state = g_radio.readData(buf, len);
+  g_radio.standby();
+  if (state != RADIOLIB_ERR_NONE) {
+    return false;
+  }
+
   last_rssi_dbm_ = static_cast<int16_t>(g_radio.getRSSI());
   last_snr_db_ = g_radio.getSNR();
-  return decodeBeacon(buf, sizeof(buf), out);
+  return decodeBeacon(buf, len, out);
 }
 
 }  // namespace srt

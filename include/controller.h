@@ -31,8 +31,15 @@ struct ControllerInput {
   bool pps_synced = false;      // UTC + PPS present and fresh
   bool fix_usable = false;      // a quality GPS fix is available
   GpsFix fix{};                 // latest fix (meaningful iff fix_usable)
-  bool epoch_valid = false;     // frame epoch established (GPS or beacon, armed)
+  bool epoch_valid = false;     // frame epoch established (beacon, armed, fresh)
   uint64_t frame_epoch_ms = 0;  // common UTC frame reference
+
+  // Runtime slot assignment, resolved by the glue from the beacon's slot map
+  // (or provisioning). A node with no assignment has no slot and stays silent.
+  bool slot_assigned = false;
+  uint8_t slot_index = 0;       // this node's slot (valid iff slot_assigned)
+  uint8_t slot_count = 0;       // slots per frame (0 -> use compiled default)
+
   uint16_t battery_mv = 0;
   bool low_battery = false;      // reduce TX rate
   bool critical_battery = false; // stop TX, request shutdown
