@@ -43,7 +43,7 @@ bool shouldTransmit(const srt::GpsFix &fix, uint64_t now_ms, uint64_t frame_epoc
   const srt::TdmaSchedule schedule{
       cfg.slot_index,
       cfg.slot_count,
-      cfg.slot_duration_ms,
+      cfg.toa_ms,
       cfg.guard_ms,
   };
 

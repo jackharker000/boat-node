@@ -14,6 +14,9 @@ struct RadioConfig {
   uint8_t spreading_factor = 7;
   float bandwidth_khz = 125.0f;
   uint8_t coding_rate = 5;
+  // 0x12 is the LoRaWAN "private network" sync word. This is a deliberate
+  // non-LoRaWAN point-to-point link; the base receiver MUST use the identical
+  // value or it silently hears nothing. Documented in PACKET_FORMAT.md.
   uint8_t sync_word = 0x12;
   uint16_t preamble_length = 8;
   bool tcxo_enabled = true;
@@ -34,15 +37,23 @@ struct PinConfig {
 struct FixQualityThresholds {
   uint8_t min_satellites = 4;
   float max_hdop = 2.5f;
+  // A fix older than this is treated as stale. Must comfortably exceed the GPS
+  // update interval (~500 ms at 2 Hz) yet stay below one TDMA frame so a fix
+  // taken early in the frame is still fresh when this node's slot arrives.
+  // See isConfigSane() for the runtime check against the derived frame length.
   uint32_t max_fix_age_ms = 1500;
 };
 
+// Slot timing inputs. The slot duration is DERIVED (toa_ms + 2*guard_ms) by
+// the TDMA module; it is never stored here, so the numbers cannot drift out of
+// sync. With toa_ms=57 and guard_ms=20 the slot is 97 ms and a 50-slot frame
+// is 4.85 s. See include/tdma.h and PACKET_FORMAT.md for the model.
 struct NodeConfig {
   uint16_t node_id = 1;
   uint8_t slot_index = 0;
   uint8_t slot_count = 50;
-  uint32_t slot_duration_ms = 77;
-  uint32_t guard_ms = 20;
+  uint32_t toa_ms = 57;    // nominal LoRa time-on-air (SF7/BW125/CR4-5)
+  uint32_t guard_ms = 20;  // per-end guard band
   uint32_t sync_loss_timeout_ms = 3000;
   RadioConfig radio;
   PinConfig pins;
@@ -51,5 +62,9 @@ struct NodeConfig {
 
 const NodeConfig &config();
 
-}  // namespace srt
+// Sanity-checks cross-cutting invariants that span otherwise-independent
+// fields (e.g. max_fix_age_ms vs the derived frame duration). Returns false if
+// the configuration is internally inconsistent. Pure; safe to unit-test.
+bool isConfigSane(const NodeConfig &cfg);
 
+}  // namespace srt
