@@ -29,8 +29,17 @@ bool isFixUsable(const GpsFix &fix, const FixQualityThresholds &thresholds);
 class GpsDriver {
  public:
   void begin();
-  void poll();
+  void poll();  // drain the UART, parse NMEA, update latest_
   bool latestUsableFix(GpsFix &fix) const;
+
+  // Whole-second UTC of the most recent fix (0 if none yet). Fed to TimeSync so
+  // the disciplined clock has an absolute reference.
+  uint32_t latestUnixTime() const { return latest_.unix_time; }
+
+#ifndef ARDUINO
+  // Test seam: inject a fix in native builds (no UART to parse there).
+  void setLatestForTest(const GpsFix &fix) { latest_ = fix; }
+#endif
 
  private:
   GpsFix latest_{};

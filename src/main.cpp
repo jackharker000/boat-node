@@ -1,25 +1,26 @@
+// Boat-node firmware entrypoint.
+//
+// The entire run loop is hardware glue and is therefore Arduino-only. All of
+// the timing-critical decision logic lives in the pure, unit-tested modules
+// (controller, tdma, packet, beacon); this file just gathers inputs from the
+// drivers, hands them to NodeController::tick(), and applies the result. The
+// native test build skips this translation unit entirely.
+#ifdef ARDUINO
+
+#include <Arduino.h>
+
+#include "beacon.h"
+#include "clock.h"
 #include "config.h"
+#include "controller.h"
 #include "gps.h"
 #include "power.h"
 #include "radio.h"
 #include "selftest.h"
-#include "tdma.h"
 #include "timesync.h"
 #include "watchdog.h"
 
-#ifdef ARDUINO
-#include <Arduino.h>
-#endif
-
 namespace {
-
-enum class NodeState {
-  Boot,
-  SelfTest,
-  AcquireGps,
-  SyncToFrame,
-  Run,
-};
 
 srt::GpsDriver gps;
 srt::RadioDriver radio;
@@ -27,107 +28,119 @@ srt::PowerManager power;
 srt::SelfTest selftest;
 srt::TimeSync time_sync;
 srt::Watchdog watchdog;
-NodeState state = NodeState::Boot;
-uint16_t sequence = 0;
+srt::MonotonicClock clock_src;
+srt::NodeController controller(srt::config());
 
-uint64_t monotonicMs() {
-#ifdef ARDUINO
-  return millis();
-#else
-  return 0;
-#endif
-}
+// PPS interrupt hand-off: the ISR only stamps millis() and sets a flag; the
+// TimeSync update happens in the loop (ISR-safe path).
+volatile uint32_t g_pps_ms = 0;
+volatile bool g_pps_pending = false;
 
-bool shouldTransmit(const srt::GpsFix &fix, uint64_t now_ms, uint64_t frame_epoch_ms) {
-  const srt::NodeConfig &cfg = srt::config();
-  const srt::TdmaSchedule schedule{
-      cfg.slot_index,
-      cfg.slot_count,
-      cfg.toa_ms,
-      cfg.guard_ms,
-  };
+// Beacon RX cadence.
+constexpr uint32_t kBeaconPollMs = 2000;
+constexpr uint32_t kBeaconWindowMs = 100;
+bool g_beacon_seen = false;
+srt::Beacon g_beacon{};
+uint64_t g_last_beacon_poll_ms = 0;
 
-  if (!srt::isScheduleValid(schedule)) {
-    return false;
-  }
-
-  const srt::SlotWindow window = srt::slotWindowFor(frame_epoch_ms, now_ms, schedule);
-  return srt::isFixUsable(fix, cfg.fix_thresholds) && srt::isWithinTxWindow(now_ms, window);
-}
-
-void enterRunLoop() {
-  srt::GpsFix fix{};
-  gps.poll();
-
-  const uint64_t now_ms = monotonicMs();
-  const srt::NodeConfig &cfg = srt::config();
-  const bool synced = time_sync.isSynced(now_ms, cfg.sync_loss_timeout_ms);
-
-  if (!synced) {
-    state = NodeState::AcquireGps;
-    return;
-  }
-
-  if (!gps.latestUsableFix(fix)) {
-    return;
-  }
-
-  const uint64_t frame_epoch_ms = 0;
-  if (!shouldTransmit(fix, now_ms, frame_epoch_ms)) {
-    return;
-  }
-
-  srt::UplinkPacket packet{};
-  packet.node_id = cfg.node_id;
-  packet.sequence = sequence++;
-  packet.latitude_e7 = fix.latitude_e7;
-  packet.longitude_e7 = fix.longitude_e7;
-  packet.speed_cms = fix.speed_cms;
-  packet.course_cdeg = fix.course_cdeg;
-  packet.battery_mv = power.batteryMillivolts();
-  packet.gps_time = fix.unix_time;
-  packet.flags = srt::PACKET_FLAG_FIX_VALID;
-  if (power.isLowBattery()) {
-    packet.flags |= srt::PACKET_FLAG_LOW_BATTERY;
-  }
-
-  radio.transmit(packet);
+void IRAM_ATTR ppsIsr() {
+  g_pps_ms = millis();
+  g_pps_pending = true;
 }
 
 }  // namespace
 
-#ifdef ARDUINO
 void setup() {
   Serial.begin(115200);
-  state = NodeState::Boot;
+
+  watchdog.begin();
+  power.begin();
+  gps.begin();
+  const bool radio_ok = radio.begin();
+
+  pinMode(srt::config().pins.gps_pps, INPUT);
+  attachInterrupt(digitalPinToInterrupt(srt::config().pins.gps_pps), ppsIsr, RISING);
+
+  // Power-on self-test result is captured (not discarded) and folded with live
+  // driver health, then surfaced on every uplink via PACKET_FLAG_SELFTEST_FAULT.
+  uint8_t st = selftest.run();
+  if (!radio_ok) {
+    st |= srt::SELFTEST_RADIO_FAULT;
+  }
+  controller.setSelfTestFlags(st);
+  controller.beginAcquire();
 }
 
 void loop() {
   watchdog.feed();
+  gps.poll();
+  power.update();
 
-  switch (state) {
-    case NodeState::Boot:
-      watchdog.begin();
-      power.begin();
-      gps.begin();
-      radio.begin();
-      state = NodeState::SelfTest;
-      break;
-    case NodeState::SelfTest:
-      selftest.run();
-      state = NodeState::AcquireGps;
-      break;
-    case NodeState::AcquireGps:
-      gps.poll();
-      state = NodeState::SyncToFrame;
-      break;
-    case NodeState::SyncToFrame:
-      state = NodeState::Run;
-      break;
-    case NodeState::Run:
-      enterRunLoop();
-      break;
+  // PPS edge -> discipline the clock (consume the flag atomically).
+  if (g_pps_pending) {
+    noInterrupts();
+    const uint32_t pps = g_pps_ms;
+    g_pps_pending = false;
+    interrupts();
+    time_sync.onPpsEdge(pps);
+  }
+
+  // Feed the GPS whole-second UTC so the disciplined clock has an absolute ref.
+  const uint32_t utc_sec = gps.latestUnixTime();
+  if (utc_sec != 0) {
+    time_sync.onUtcSecond(utc_sec);
+  }
+
+  const uint64_t now = clock_src.nowMs();
+  const srt::NodeConfig &cfg = srt::config();
+
+  // Periodically open a short RX window for the base beacon; a valid beacon
+  // re-anchors the frame epoch / slot map / armed flag.
+  if (now - g_last_beacon_poll_ms >= kBeaconPollMs) {
+    g_last_beacon_poll_ms = now;
+    srt::Beacon b{};
+    if (radio.receiveBeaconWindow(kBeaconWindowMs, b)) {
+      g_beacon = b;
+      g_beacon_seen = true;
+    }
+  }
+
+  srt::ControllerInput in{};
+  in.now_ms = now;
+  in.pps_synced = time_sync.isSynced(now, cfg.sync_loss_timeout_ms);
+  in.utc_ms = in.pps_synced ? time_sync.gpsEpochMs(now) : 0;
+
+  srt::GpsFix fix{};
+  in.fix_usable = gps.latestUsableFix(fix);
+  in.fix = fix;
+
+  // Frame epoch: the beacon's race reference once seen (and gated on armed),
+  // otherwise UTC-aligned frames (epoch 0). Removing the old hardcoded 0:
+  // timing now flows GPS UTC + PPS -> epoch -> slot, re-anchored by the beacon.
+  if (g_beacon_seen) {
+    in.frame_epoch_ms = g_beacon.frame_epoch_ms;
+    in.epoch_valid = in.pps_synced && g_beacon.armed;
+  } else {
+    in.frame_epoch_ms = 0;
+    in.epoch_valid = in.pps_synced;
+  }
+
+  in.battery_mv = power.batteryMillivolts();
+  in.low_battery = power.isLowBattery();
+  in.critical_battery = power.isCriticalBattery();
+
+  const srt::ControllerOutput out = controller.tick(in);
+
+  if (out.safe_shutdown) {
+    power.safeShutdown();  // does not return on hardware
+    return;
+  }
+  if (out.transmit) {
+    radio.transmit(out.packet);
+  }
+  if (out.sleep) {
+    power.sleepUntil(out.sleep_until_ms, clock_src.nowMs());
   }
 }
-#endif
 
+#endif  // ARDUINO
