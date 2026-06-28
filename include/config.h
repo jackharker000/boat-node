@@ -23,13 +23,22 @@ struct RadioConfig {
 };
 
 struct PinConfig {
-  int gps_rx = 16;
-  int gps_tx = 17;
+  // --- TTGO LoRa32 (LILYGO) SX1276 pinout. Boats C & D are this board. ---
+  // GPS: no GPS module is fitted on these boards, so these UART pins are
+  // unused in practice. gps_tx was 33, but DIO1 is now GPIO33 (see below), so
+  // gps_tx is moved to an unused safe pin (GPIO13) to avoid the conflict.
+  int gps_rx = 32;  // safe UART RX (unused on TTGO; no GPS fitted)
+  int gps_tx = 13;  // moved off 33 to avoid clash with radio_dio1=33 (GPS unused)
   int gps_pps = 34;
-  int radio_nss = 5;
-  int radio_dio1 = 26;
-  int radio_reset = 14;
-  int radio_busy = 25;
+  // SX1276 radio pins on the TTGO LoRa32 V2.x board:
+  int radio_nss = 18;    // NSS / CS
+  int radio_sck = 5;     // SPI SCK
+  int radio_mosi = 27;   // SPI MOSI
+  int radio_miso = 19;   // SPI MISO
+  int radio_reset = 23;  // RST (V2.x; some boards use GPIO14 -- use 23, most common)
+  int radio_dio0 = 26;   // DIO0: TX-done / RX-done IRQ for SX127x (was SX1262 DIO1)
+  int radio_dio1 = 33;   // DIO1 (secondary GPIO)
+  // NOTE: SX1276 has NO BUSY pin and NO TCXO (uses a crystal); radio_busy removed.
   int battery_adc = 35;
   int status_led = 2;
 };

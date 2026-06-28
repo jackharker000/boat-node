@@ -11,7 +11,13 @@ constexpr const char *kNamespace = "srt";
 
 bool load(NodeConfig &cfg) {
   Preferences prefs;
-  if (!prefs.begin(kNamespace, /*readOnly=*/true)) {
+  // Open read/WRITE so a freshly-erased chip (no "srt" namespace yet) has the
+  // namespace CREATED instead of nvs_open() returning NOT_FOUND. A read-only
+  // open on blank NVS fails, which previously aborted the load. If the open
+  // still fails (e.g. NVS partition truly unusable), fall back to the compiled
+  // defaults already in cfg and report "not provisioned" -- never block or
+  // crash; the node must boot to defaults on blank NVS.
+  if (!prefs.begin(kNamespace, /*readOnly=*/false)) {
     return false;
   }
   const bool provisioned = prefs.isKey("node_id");
